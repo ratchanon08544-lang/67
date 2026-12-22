@@ -8,7 +8,7 @@ local CFG = { WalkSpeed=24, GlideSpeed=12, PathRadius=4, TpDist=20, ArriveDist=3
 	-- กาแฟ: จุด 1, จุด 2 (สมัครงาน), จุด 3 (ชง)
 	CfStart=V3(-322,13,82), CfJob=V3(-306,13,117), CfBrew=V3(-294,13,84),
 	-- จุดส่ง: การจับคู่หมุดกับชื่อโซนเป็นการเดา แก้ตัวเลขได้
-	CfTapDelay=1.42, CfMinRing=0.95, CfPerfMin=0.90, CfPerfMax=0.99, CfHold=0.025, CfZones={ {key="table",pins={V3(-261,13,72),V3(-269,13,72)}}, {key="counter",pins={V3(-286,13,80),V3(-290,13,117)}},
+	CfTapDelay=1.42, CfZones={ {key="table",pins={V3(-261,13,72),V3(-269,13,72)}}, {key="counter",pins={V3(-286,13,80),V3(-290,13,117)}},
 		{key="patio",pins={V3(-238,13,108),V3(-225,13,112),V3(-225,13,104),V3(-226,13,72),V3(-239,13,69)}},
 		{key="drive",pins={V3(-261,13,113),V3(-266,13,113),V3(-255,13,113)}} },
 	JobPos=V3(60.5,12.3,-216.2), BankPos1=V3(65.9,12,-233.6), BankPos2=V3(58.8,12,-153.7), Box1Pos=V3(82.6,12.3,-212.9), Box2Pos=V3(98.8,12.4,-213.7),
@@ -499,6 +499,7 @@ end
 local TS=S"TweenService"
 AF.lang,AF.texts,AF.earned,AF.resets = "th",{},0,0
 AF.EN={
+["ตัวช่วยกดมินิเกมอัตโนมัติ"]="Auto minigame helper",["ส่งปุ่ม E ตอนกดมินิเกม"]="Send key E on minigame",
 ["โหมดกาแฟ ☕"]="Coffee mode ☕",["กดมินิเกมสำรองหลัง (วิ)"]="Backup tap after (sec)",["รีเซ็ตตัวละครถ้าเงินไม่เข้า (วิ)"]="Reset if no money (sec)",
 ["รอกี่วินาทีก่อนกดมินิเกม"]="Minigame tap delay (sec)",
 ["ออโต้ฟาร์มกาแฟ ☕"]="Coffee auto farm ☕",["กำลังเล่นมินิเกมชงกาแฟ"]="Playing coffee minigame",["กำลังชงกาแฟ"]="Making coffee",["กำลังเดินไปชงกาแฟ"]="Going to coffee machine",["กำลังส่งกาแฟ"]="Delivering coffee",
@@ -712,6 +713,8 @@ end)
 numBox("ฝากเมื่อเงิน ≥","BankTh")
 AF.header("โหมดกาแฟ ☕")
 toggle("ออโต้ฟาร์มกาแฟ ☕",function() return running and AF.mode=="coffee" end,function(v) AF.mode="coffee"; setFarm(v); task.defer(AF.sync) end)
+toggle("ตัวช่วยกดมินิเกมอัตโนมัติ",function() return not AF.aux or AF.aux.Enabled end,function(v) if AF.aux then AF.aux.Enabled=v end end)
+toggle("ส่งปุ่ม E ตอนกดมินิเกม",function() return not AF.aux or AF.aux.UseKeyE end,function(v) if AF.aux then AF.aux.UseKeyE=v end end)
 do -- ตั้งค่าเวลาต่าง ๆ (ใส่ทศนิยมได้)
 	local function numField(title,key,lo,hi)
 		local f=row(); rowText(f,title)
@@ -934,70 +937,90 @@ do -- ออโต้ฟาร์มกาแฟ
 	local function click(x,y,hold)
 		pcall(function() VIM:SendMouseButtonEvent(x,y,0,true,game,0); task.wait(hold or 0.03); VIM:SendMouseButtonEvent(x,y,0,false,game,0) end)
 	end
-	-- ระบบกดมินิเกม: ปล่อยให้วงขาวหดจนอัตราส่วนวง/วงทอง อยู่ช่วง PerfectMin-PerfectMax แล้วกดทันที
-	-- ถ้าตรวจวงไม่ได้ จะกดสำรองเมื่อครบ CfTapDelay วินาที (กด E + คลิกกลางจอ)
-	local function doPress(x,y,hold)
+	-- ===== ตัวช่วยกดมินิเกม (รันเสริมแบบอิสระ ทำงานเองตลอด ไม่ผูกกับสถานะฟาร์ม) =====
+	-- ตรรกะเดียวกับสคริปต์ "I SO GOD | COFFEE MINI" ส่วน Headless
+	if _G.ISOGOD_COFFEE_CONN then pcall(function() _G.ISOGOD_COFFEE_CONN:Disconnect() end); _G.ISOGOD_COFFEE_CONN=nil end
+	local aux={Enabled=true,UseKeyE=true,MinRingWait=0.95,PerfectMin=0.90,PerfectMax=0.99,Cooldown=3.6,TapHold=0.025}
+	AF.aux=aux
+	local A={LastScan=0,LastPress=0,Active=0,Pressed=0,RoundStart=0,PrevRing=0,Cached=nil}
+	local function doPress(x,y)
 		pcall(function()
-			VIM:SendKeyEvent(true,Enum.KeyCode.E,false,game)
-			task.delay(hold,function() pcall(function() VIM:SendKeyEvent(false,Enum.KeyCode.E,false,game) end) end)
+			if aux.UseKeyE then
+				VIM:SendKeyEvent(true,Enum.KeyCode.E,false,game)
+				task.delay(aux.TapHold,function() pcall(function() VIM:SendKeyEvent(false,Enum.KeyCode.E,false,game) end) end)
+			end
 			VIM:SendMouseButtonEvent(x,y,0,true,game,0)
-			task.delay(hold,function() pcall(function() VIM:SendMouseButtonEvent(x,y,0,false,game,0) end) end)
+			task.delay(aux.TapHold,function() pcall(function() VIM:SendMouseButtonEvent(x,y,0,false,game,0) end) end)
 		end)
 	end
-	local function findRound()
+	local function isVis(obj)
+		local cur=obj
+		while cur and cur~=pg do
+			if cur:IsA("ScreenGui") and (not cur.Enabled or cur.Name=="HoodSideAutoFarmUI") then return false end
+			if cur:IsA("GuiObject") and not cur.Visible then return false end
+			cur=cur.Parent
+		end
+		return true
+	end
+	local function findPromptAndRings()
 		local vp=workspace.CurrentCamera.ViewportSize
-		local prompt
-		for pass=1,2 do
+		local prompt=A.Cached
+		if not (prompt and prompt.Parent and isVis(prompt)) then
+			prompt=nil
 			for d in pairs(labels) do
-				if visible(d) then
+				if d.Parent and isVis(d) then
 					local t=d.Text:upper()
-					local hit = pass==1 and t:find("NOW!",1,true) or pass==2 and (t:find("RING REACHES",1,true) or t:find("GOLD",1,true))
-					if hit then
+					if t:find("NOW",1,true) or t:find("RING",1,true) or t:find("GOLD",1,true) then
 						local p,z=d.AbsolutePosition,d.AbsoluteSize
-						if math.abs(p.X+z.X/2-vp.X/2)<vp.X*0.3 and p.Y+z.Y/2>vp.Y*0.42 then prompt=d; break end
+						if math.abs(p.X+z.X*0.5-vp.X*0.5)<vp.X*0.30 and p.Y+z.Y*0.5>vp.Y*0.42 then prompt=d; break end
 					end
 				end
 			end
-			if prompt then break end
+			A.Cached=prompt
 		end
-		if not prompt then return end
-		local ring,gold,bo,bi
-		bo,bi=0,math.huge
-		for _,g in ipairs(prompt.Parent:GetDescendants()) do
-			if g:IsA("GuiObject") and g~=prompt and g.Visible then
-				local w,h=g.AbsoluteSize.X,g.AbsoluteSize.Y
-				if w>45 and h>45 and math.abs(w-h)<24 then
-					local a=(w+h)/2
-					if a>bo then bo,ring=a,g end
-					if a<bi then bi,gold=a,g end
+		if not prompt then A.PrevRing=0; return end
+		local ring,gold,bo,bi=nil,nil,0,math.huge
+		if prompt.Parent then
+			for _,g in ipairs(prompt.Parent:GetDescendants()) do
+				if g:IsA("GuiObject") and g~=prompt and isVis(g) then
+					local w,h=g.AbsoluteSize.X,g.AbsoluteSize.Y
+					if w>45 and h>45 and math.abs(w-h)<24 then
+						local a=(w+h)*0.5
+						if a>bo then bo,ring=a,g end
+						if a<bi then bi,gold=a,g end
+					end
 				end
 			end
 		end
 		return prompt,ring,gold
 	end
-	local mg
-	RunService.Heartbeat:Connect(function()
-		if not (running and (state=="CF_BREW" or state=="CF_JOB") and AF.cf) then mg=nil; return end
-		local prompt,ring,gold=findRound()
-		if not prompt then mg=nil; return end
-		AF.cf.game=tick()
+	_G.ISOGOD_COFFEE_CONN=RunService.Heartbeat:Connect(function()
+		if not aux.Enabled then return end
 		local now=os.clock()
-		mg=mg or {t=now,prev=0,done=false}
-		if mg.done then return end
-		local el=now-mg.t
+		if now-A.LastScan<0.02 then return end
+		A.LastScan=now
+		local prompt,ring,gold=findPromptAndRings()
+		if not prompt then A.Cached=nil; return end
+		if A.Active==A.Pressed and now-A.LastPress>=aux.Cooldown then A.Active+=1; A.RoundStart=now; A.PrevRing=0 end
+		if A.Pressed==A.Active then return end
+		local el=now-A.RoundStart
 		local vp=workspace.CurrentCamera.ViewportSize
 		local tx,ty=vp.X*0.5,vp.Y*0.63
-		if el>=CFG.CfMinRing and ring and gold then
-			local rr=(ring.AbsoluteSize.X+ring.AbsoluteSize.Y)/2
-			local gg=(gold.AbsoluteSize.X+gold.AbsoluteSize.Y)/2
-			local shrinking=mg.prev==0 or rr<mg.prev-0.5
-			mg.prev=rr
+		if el>=aux.MinRingWait and ring and gold then
+			local rr=(ring.AbsoluteSize.X+ring.AbsoluteSize.Y)*0.5
+			local gg=(gold.AbsoluteSize.X+gold.AbsoluteSize.Y)*0.5
+			local shrinking=A.PrevRing==0 or rr<A.PrevRing-0.5
+			A.PrevRing=rr
 			if gg>10 and shrinking then
 				local ratio=rr/gg
-				if ratio<=CFG.CfPerfMax and ratio>=CFG.CfPerfMin then mg.done=true; doPress(tx,ty,CFG.CfHold); return end
+				if ratio<=aux.PerfectMax and ratio>=aux.PerfectMin then A.Pressed=A.Active; A.LastPress=now; doPress(tx,ty); return end
 			end
 		end
-		if el>=CFG.CfTapDelay then mg.done=true; doPress(tx,ty,CFG.CfHold) end
+		if el>=CFG.CfTapDelay then A.Pressed=A.Active; A.LastPress=now; doPress(tx,ty) end
+	end)
+	-- ฟาร์มแค่ดูว่ามินิเกมกำลังเล่นอยู่ไหม (ไม่กดเอง) เพื่อรู้ว่าเมื่อไรได้แก้ว
+	RunService.Heartbeat:Connect(function()
+		if running and (state=="CF_BREW" or state=="CF_JOB") and AF.cf and (onScreen("now!") or onScreen("ring reaches")) then AF.cf.game=tick() end
 	end)
 	-- วงแสงสีเหลืองจุดส่ง = ของสีเหลืองที่เพิ่งโผล่มาหลังเริ่มชง
 	local function isYellow(c) local h,sat,v=c:ToHSV(); return h>0.1 and h<0.18 and sat>0.45 and v>0.7 end
